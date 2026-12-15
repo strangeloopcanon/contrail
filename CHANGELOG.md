@@ -1,5 +1,9 @@
 # Changelog
 
+## contrail-cli 0.1.12 / contrails 0.1.11
+
+- Replace the withdrawn `clipboard-win` 5.4.1 and `pin-project-lite` 0.2.16 in locked builds with 5.4.3 and 0.2.19, respectively.
+
 ## contrail-cli 0.1.11 / contrails 0.1.10
 
 - Preserve Codex client turn IDs, item revisions and byte offsets in history snapshots. Unknown history columns still stop capture.
