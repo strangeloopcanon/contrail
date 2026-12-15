@@ -29,9 +29,15 @@ Each unique UTC run contains numbered gzip/tar parts, file/part/full-archive SHA
 | Cursor CLI | Chat stores/meta, ACP formats, project transcripts/tool/media dependencies | MCP auth/state/caches and source excluded; canvases/snapshots unsupported |
 | Cursor desktop | Online state snapshots projected to known history records, workspace mappings/history/images | Credentials and unrelated database state excluded from offline snapshots; unknown layouts reported |
 | Claude Code | Sessions/subagents/indexes, tool results, file-history/tasks/todos | Default profile; custom config locations and shell snapshots excluded |
-| Antigravity | Conversation protobufs and history-only SQLite snapshots, conversation artifacts, annotations, browser recordings, summaries database/protobuf | Default `~/.gemini/antigravity` profile; account state, credentials, configuration and runtime excluded; unknown history schemas fail closed; opaque history payloads are not redacted |
+| Antigravity | Conversation protobufs and history-only SQLite snapshots, conversation artifacts, annotations, browser recordings, summaries database/protobuf | Separate `antigravity`, `antigravity-cli` and `antigravity-ide` profiles under `~/.gemini`; account state, credentials, configuration and runtime excluded; unknown history schemas fail closed; opaque history payloads are not redacted |
 
 Antigravity conversation files and artifact roots must use native UUID conversation identifiers. Non-conversation locations such as `brain/tempmediaStorage` are reported as unsupported. Derived summaries search indexes are omitted from database snapshots; native app import, index rebuilding and resumption remain untested.
+
+Conversation history includes `transcript.jsonl`, `transcript_full.jsonl`, their numbered chunks and step media under `brain/<conversation UUID>/.system_generated/logs/`. Other log directories stay excluded. Check the manifest for unsupported media. History can contain sensitive content. Keep the archive private.
+
+The two chunk streams use eight-digit JSONL filenames under `chunks/transcript/` and `chunks/transcript_full/`. Supported media use `media/step_<number>_media_<number>` with a lowercase JPG, PNG, PDF or MP4 extension. Keep each transcript with its media and chunks. Scratch, application diagnostics, unrelated logs, symlinks and copied profiles do not qualify.
+
+Codex history projections retain the client turn ID and item revision with its byte offset. Unrecognized history columns still stop capture.
 
 Read manifest `exclusions`, `unsupported`, `versions`, and `scope` before claiming coverage. Permission failures abort rather than masquerading as absent apps. Transcripts preserve original contents and may contain user-provided secrets; this does not redact transcripts. Codex, Cursor and Antigravity SQLite projections preserve selected native logical history records, not exact live database bytes; unknown history schemas fail closed. Native per-chat import and whole-profile recovery remain untested. Extraction rejects links/special files/traversal and creates a new destination, never an app profile. Preserve dependencies together. Before version-specific profile recovery, preserve current state and quit all writers; never mix restored databases with current WAL/SHM. Re-authentication may be necessary.
 

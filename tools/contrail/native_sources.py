@@ -12,7 +12,7 @@ import tempfile
 
 
 _EXCLUSIONS = [
-    "Credentials, auth, settings, plugins, extensions, caches, logs, shell environments, and source workspaces are excluded.",
+    "Credentials, auth, settings, plugins, extensions, caches, diagnostic logs, shell environments, and source workspaces are excluded.",
     "SQLite WAL/SHM sidecars are excluded; databases use online backup. Codex, Cursor desktop and Antigravity snapshots are history projections with auth/settings namespaces removed, not byte-identical full profiles.",
     "Cursor retrieval indexes, MCP state/auth, worker logs, terminals, and workspace trust markers are excluded.",
     "Codex generated worktrees, automations, memories, and application configuration are excluded.",
@@ -94,10 +94,18 @@ def discover(home: Path):
             inventory["sources"].append({"app": app, "path": str(path),
                                          "relative": relative, "sqlite": sqlite})
 
-    def tree(app, root, accept, report_unknown=True):
+    artifact_exclusions = frozenset({
+        "scratch", "logs", "auth", "config", "plugins", "binaries", "code_tracker",
+        "chrome-profile", "auth.json", "config.json", "credentials.json", ".env",
+        "cookies", "antigravity-backup",
+    })
+
+    def tree(app, root, accept, report_unknown=True, skip_names=()):
         pending = [root]
         while pending:
             for path, info in _children(pending.pop(), exclusions):
+                if path.name.casefold() in skip_names:
+                    continue
                 if stat.S_ISDIR(info.st_mode):
                     pending.append(path)
                 elif accept(path):
@@ -190,6 +198,26 @@ def discover(home: Path):
 
     # Only named native profiles qualify; copied backup directories do not.
     # History directories are separate from account/config/runtime state.
+    def conversation_logs(root):
+        """Only native streams below brain/<conversation>/.system_generated/logs."""
+        streams = {
+            "": r"transcript(?:_full)?\.jsonl",
+            "chunks/transcript": r"[0-9]{8}\.jsonl",
+            "chunks/transcript_full": r"[0-9]{8}\.jsonl",
+            "media": r"step_[0-9]+_media_[0-9]+\.(?:jpg|png|pdf|mp4)",
+        }
+        for directory, pattern in streams.items():
+            for item, info in _children(root / directory, exclusions):
+                if stat.S_ISREG(info.st_mode) and re.fullmatch(pattern, item.name):
+                    add("antigravity", item)
+                elif directory or item.name.startswith("transcript"):
+                    unsupported.append("unrecognized Antigravity history log excluded: " + str(item))
+
+    exclusions.append(
+        "Antigravity excludes diagnostic logs, scratch, credentials, configuration, "
+        "browser profiles, plugins, code tracker, binaries and backup copies. "
+        "Only named conversation transcripts, chunks and step media qualify under logs."
+    )
     identity = r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}"
     for profile in ("antigravity", "antigravity-cli", "antigravity-ide"):
         antigravity = home / ".gemini" / profile
@@ -205,7 +233,10 @@ def discover(home: Path):
         for directory in ("brain", "browser_recordings"):
             for path, info in _children(antigravity / directory, exclusions):
                 if stat.S_ISDIR(info.st_mode) and re.fullmatch(identity, path.name):
-                    tree("antigravity", path, lambda item: item.name != ".DS_Store")
+                    tree("antigravity", path, lambda item: item.name != ".DS_Store",
+                         skip_names=artifact_exclusions)
+                    if directory == "brain":
+                        conversation_logs(path / ".system_generated" / "logs")
                 elif path.name != ".DS_Store":
                     unsupported.append("unrecognized Antigravity artifact excluded: " + str(path))
         for path, info in _children(antigravity / "annotations", exclusions):
@@ -478,10 +509,10 @@ _CODEX_TABLE_COLUMNS = {
     "thread_sections": "id name appearance",
     "thread_spawn_edges": "parent_thread_id child_thread_id status",
     "threads": "id rollout_path created_at updated_at source model_provider cwd title sandbox_policy approval_mode tokens_used has_user_event archived archived_at git_sha git_branch git_origin_url cli_version first_user_message agent_nickname agent_role memory_mode model reasoning_effort agent_path created_at_ms updated_at_ms thread_source preview recency_at recency_at_ms history_mode name is_pinned thread_section_id section_position section_entered_at_ms project_id originator daybreak_enabled creator_user_id creator_account_id attached_thread_parent_id",
-    "thread_history_projection_state": "thread_id next_rollout_byte_offset next_rollout_ordinal",
+    "thread_history_projection_state": "thread_id next_rollout_byte_offset next_rollout_ordinal items_revision items_revision_byte_offset",
     "thread_items": "thread_id turn_id item_id rollout_ordinal created_at_ms item_json item_type updated_at_ordinal started_at_ms completed_at_ms",
     "thread_realtime_items": "thread_id item_id rollout_ordinal created_at_ms item_type item_json",
-    "thread_turns": "thread_id turn_id rollout_ordinal status error_json started_at completed_at duration_ms first_user_item_id final_agent_item_id rollout_byte_offset rollout_end_ordinal rollout_end_byte_offset root_turn_id",
+    "thread_turns": "thread_id turn_id rollout_ordinal status error_json started_at completed_at duration_ms first_user_item_id final_agent_item_id rollout_byte_offset rollout_end_ordinal rollout_end_byte_offset root_turn_id client_turn_id",
 }
 
 
