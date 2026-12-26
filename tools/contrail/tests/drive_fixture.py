@@ -38,7 +38,10 @@ class Service:
             "permissions": [{"role": "owner", "emailAddress": OWNER, "type": "user"}],
         }
         if contents is not None:
-            assert CONTENT not in contents and b".codex" not in contents
+            if title.startswith("p1-"):
+                assert contents.startswith(b"CTPLAIN1")
+            else:
+                assert CONTENT not in contents and b".codex" not in contents
             self.bytes[id_] = contents
             self.remote[id_].update(
                 size=str(len(contents)),
@@ -274,3 +277,37 @@ with tempfile.TemporaryDirectory() as td:
     for req in invoke("verify", *latest)["requests"]:
         drive.perform(req)
     invoke("verify", *latest, reject=True)
+
+# A different machine needs only the owner, folder and committed version.
+with tempfile.TemporaryDirectory() as td:
+    root = Path(td).resolve()
+    state = root / "plain"
+    home = root / "profile"
+    member = ".claude/history.jsonl"
+    source = home / member
+    source.parent.mkdir(parents=True)
+    source.write_bytes(CONTENT)
+    drive = Service()
+    params = ["--connector", "--owner", OWNER, "--folder", ROOT, "--unencrypted"]
+    setup_args = ["setup", "--home", home, "--state", state, *params]
+    invoke(*setup_args, "--key-file", root / "bad-key", reject=True)
+    assert not invoke(*setup_args)["encrypted"]
+    for data in (CONTENT, CONTENT + b"second"):
+        source.write_bytes(data)
+        r = complete("backup", "--state", state)
+        assert not r["encrypted"] and r["local_archive_released"]
+    assert not (root / "unconfigured-home/.config/contrail/drive-recovery.key").exists()
+    shutil.rmtree(home)
+    shutil.rmtree(state)
+    dest = root / "restored"
+    result = complete(
+        "restore",
+        *params,
+        "--commit",
+        r["commit"]["id"],
+        "--exchange",
+        root / "download",
+        "--destination",
+        dest,
+    )
+    assert result["generations"] == 2 and (dest / member).read_bytes() == data

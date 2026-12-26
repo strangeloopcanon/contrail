@@ -80,6 +80,21 @@ class Private(unittest.TestCase):
         with self.assertRaises(ValueError):
             v.validate_folder(good, OWNER)
 
+    def test_plain_framing_is_explicit_and_checks_damage(self):
+        name = "p1-" + GROUP[3:] + "-commit.bin"
+        encrypted = GROUP + "-commit.bin"
+        data = b"readable"
+        wire = v.crypt(None, name, data)
+        self.assertEqual(wire[40:], data)
+        self.assertEqual(v.crypt(None, name, wire, decrypt=True), data)
+        for bad in (wire[:-1], wire[:7], wire[:-1] + b"x"):
+            with self.assertRaises(ValueError):
+                v.crypt(None, name, bad, decrypt=True)
+        with self.assertRaises(ValueError):
+            v.crypt(None, encrypted, wire, decrypt=True)
+        with self.assertRaises(ValueError):
+            v.crypt(bytes(32), name, wire, decrypt=True)
+
     def test_no_key_overwrite_leak_links_or_shared_mode(self):
         path = self.keypath
         generated = v.generate_key(path)

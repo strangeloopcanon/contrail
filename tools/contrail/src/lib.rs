@@ -57,7 +57,7 @@ pub fn run() -> Result<()> {
     if matches!(args.get(1).and_then(|s| s.to_str()), Some("--help" | "-h")) {
         println!("Native app backups: contrail history --help");
         println!("Storage analysis and deduplicated archives: contrail storage --help");
-        println!("Encrypted Google Drive backups and recovery: contrail drive --help\n");
+        println!("Google Drive backups and recovery: contrail drive --help\n");
     }
     if let Some(cmd) = parse_lifecycle_command(&args) {
         return run_lifecycle_command(cmd);

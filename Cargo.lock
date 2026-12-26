@@ -728,7 +728,7 @@ checksum = "be95d4a884358a21a199689323c29e9256b4a1b315e22f183d155422041d3a9a"
 
 [[package]]
 name = "contrail-cli"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
  "anyhow",
  "chacha20poly1305 0.10.1",
@@ -779,7 +779,7 @@ dependencies = [
 
 [[package]]
 name = "contrails"
-version = "0.1.12"
+version = "0.1.13"
 dependencies = [
  "analysis",
  "anyhow",

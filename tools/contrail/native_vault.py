@@ -1,12 +1,12 @@
-"""Authenticated, bounded transport for immutable Contrail storage generations.
+"""Bounded transport for immutable Contrail storage generations.
 
-The only data sent to the provider are independently sealed pieces and a
-sealed commit. The commit binds their Drive IDs and the preceding commit.
-The key and native file names never form part of an upload request.
+Encrypted generations use authenticated encryption. Plain generations use
+checksums for damage detection only. Both retain the same piece boundaries.
 """
 
 import base64
 import contextlib
+import hashlib
 import json
 import os
 import re
@@ -23,6 +23,8 @@ import native_history as history
 from native_sources import _checked
 
 FORMAT = "contrail-drive-v1"
+PLAIN_FORMAT = "contrail-drive-plain-v1"
+PLAIN_HEADER = b"CTPLAIN1"
 MIB = pack.MIB
 PART = 96 * MIB
 OVERHEAD = 40
@@ -32,9 +34,9 @@ CONTROL = 8 * MIB
 FOLDER = "application/vnd.google-apps.folder"
 BINARY = "application/octet-stream"
 OBJECT = re.compile(
-    r"(c1-\d{8}-[a-f0-9]{32})-(?:commit|(?:index|blocks)-[0-9]{5})\.bin"
+    r"([cp]1-\d{8}-[a-f0-9]{32})-(?:commit|(?:index|blocks)-[0-9]{5})\.bin"
 )
-GROUP = re.compile(r"c1-([0-9]{8})-[0-9a-f]{32}")
+GROUP = re.compile(r"[cp]1-([0-9]{8})-[0-9a-f]{32}")
 ID = re.compile(r"[a-zA-Z0-9_-]{1,180}")
 EMAIL = re.compile(r"[A-Za-z0-9_.+%-]+@[A-Za-z0-9.-]+")
 KEY_TAG = b"CONTRAIL-DRIVE-KEY-V1 "
@@ -235,6 +237,21 @@ def stage_area(parent, label):
 
 
 def crypt(key, name, data, *, decrypt=False):
+    if key is None:
+        require(
+            OBJECT.fullmatch(name) and name.startswith("p1-"),
+            "expected unencrypted Drive object",
+        )
+        body = data[OVERHEAD:] if decrypt else data
+        require(len(body) <= PART, "plain object exceeds bound")
+        checksum = hashlib.sha256(PLAIN_HEADER + name.encode("ascii"))
+        checksum.update(body)
+        header = PLAIN_HEADER + checksum.digest()
+        if decrypt:
+            require(data[:OVERHEAD] == header, "plain Drive checksum mismatch")
+            return body
+        return header + body
+    require(name.startswith("c1-"), "expected encrypted Drive object")
     require(
         CIPHER_EXE and OBJECT.fullmatch(name) and len(key) == 32,
         "use the installed Contrail binary and a valid object name",
@@ -264,7 +281,7 @@ def descriptor(name, wire):
 
 
 def check_piece(item):
-    require(OBJECT.fullmatch(item["name"]), "invalid encrypted object name")
+    require(OBJECT.fullmatch(item["name"]), "invalid Drive object name")
     pack.number(item["bytes"], OVERHEAD, PART + OVERHEAD)
     pack.digest(item["sha256"])
 
@@ -295,7 +312,7 @@ def seal_store(key, directory, output, group):
                 data = stream.read(PART)
                 require(
                     len(data) == min(PART, size - i * PART),
-                    "pack changed during encryption",
+                    "pack changed during packaging",
                 )
                 wire = crypt(key, name, data)
                 record = descriptor(name, wire)
@@ -305,10 +322,10 @@ def seal_store(key, directory, output, group):
                 require(
                     crypt(key, name, read_piece(output / name, record), decrypt=True)
                     == data,
-                    "local encryption round trip failed",
+                    "local piece round trip failed",
                 )
                 objects.append(record)
-            require(not stream.read(1), "archive grew during encryption")
+            require(not stream.read(1), "archive grew during packaging")
     return objects
 
 
@@ -376,7 +393,7 @@ def reference(ref):
         match
         and ref["name"] == ref["group"] + "-commit.bin"
         and ref["bytes"] <= CONTROL + OVERHEAD,
-        "invalid encrypted commit reference",
+        "invalid Drive commit reference",
     )
     return pack.number(int(match[1]), 1, MAX_GENERATIONS)
 
@@ -398,7 +415,7 @@ def open_commit(key, ref, wire, owner, root):
     )
     doc = parse(crypt(key, ref["name"], wire, decrypt=True))
     require(
-        doc["format"] == FORMAT
+        doc["format"] == (PLAIN_FORMAT if key is None else FORMAT)
         and doc["owner"] == owner
         and doc["root"] == root
         and doc["group"] == ref["group"]
@@ -467,7 +484,7 @@ def indexes(key, chain, source, store):
         expected = catalog.packs[directory][0]
         require(
             sum(i["bytes"] - OVERHEAD for i in pieces(doc, "blocks")) == expected,
-            "wrong encrypted pack size",
+            "wrong Drive pack size",
         )
     return catalog
 

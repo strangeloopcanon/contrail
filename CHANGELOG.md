@@ -1,5 +1,10 @@
 # Changelog
 
+## contrail-cli 0.1.14 / contrails 0.1.13
+
+- Add optional unencrypted Drive backups and recovery with `--unencrypted`. Keep encryption as the default and use a separate folder for each backup chain.
+- Verify both modes with standalone and connected Drive fixtures, including recovery on a machine without the original backup state.
+
 ## contrail-cli 0.1.13 / contrails 0.1.12
 
 - Add opt-in encrypted Google Drive backups, verified readback, resumable transfers and offline recovery by exact commit or latest visible generation. Keep native histories and older portable archives intact.
