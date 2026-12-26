@@ -18,6 +18,14 @@ import native_history as history
 import native_sources
 
 
+def history_launchers():
+    """Keep the combined engine off argv, including on Linux with small argument limits."""
+    directory = Path(history.__file__).parent
+    yield [sys.executable, str(directory / 'native_history.py')], None
+    modules = ('native_sources.py', 'native_retention.py', 'native_restore.py', 'native_history.py')
+    yield [sys.executable, '-I', '-'], '\n'.join((directory / name).read_text() for name in modules)
+
+
 class NativeHistoryTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
@@ -231,15 +239,11 @@ class NativeHistoryTests(unittest.TestCase):
         run = self.backup([self.source('session.jsonl')])
         self.record(run, self.size_only_receipt(run))
         downloaded = self.readback_downloads(run)
-        directory = Path(__file__).parent
-        engine = '\n'.join((directory / name).read_text() for name in (
-            'native_sources.py', 'native_retention.py', 'native_restore.py', 'native_history.py'))
-        for launcher in ([sys.executable, str(directory / 'native_history.py')],
-                         [sys.executable, '-I', '-c', 'import sys; exec(sys.stdin.read())']):
+        for launcher, engine in history_launchers():
             with self.subTest(launcher=launcher[:2]):
                 result = subprocess.run(launcher + ['verify-readback', '--run', str(run),
                                         '--download-dir', str(downloaded)], cwd=self.root,
-                                        input=engine if launcher[1] == '-I' else None,
+                                        input=engine,
                                         capture_output=True, text=True, timeout=30)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(json.loads(result.stdout)['status'], 'verified')
@@ -946,17 +950,14 @@ class NativeHistoryTests(unittest.TestCase):
         base = self.backup([source])
         Path(source['path']).write_bytes(b'b' * (600 * 1024))
         run = self.backup([source], base_run=base)
-        directory = Path(history.__file__).parent
-        embedded = '\n'.join((directory / name).read_text() for name in (
-            'native_sources.py', 'native_retention.py', 'native_restore.py', 'native_history.py'))
-        for launcher in ([sys.executable, str(directory / 'native_history.py')],
-                         [sys.executable, '-c', embedded]):
+        for launcher, engine in history_launchers():
             for budget, succeeds in ((1, False), (2, True), (0, False), (-1, False), (None, True)):
-                with self.subTest(embedded='-c' in launcher, budget=budget):
+                with self.subTest(embedded=engine is not None, budget=budget):
                     arguments = ['verify', '--run', str(run)]
                     if budget is not None:
                         arguments += ['--max-expanded-mib', str(budget)]
-                    result = subprocess.run(launcher + arguments, text=True, capture_output=True, timeout=30)
+                    result = subprocess.run(launcher + arguments, input=engine, text=True,
+                                            capture_output=True, timeout=30)
                     self.assertEqual(result.returncode == 0, succeeds, result.stderr)
                     if succeeds:
                         self.assertEqual(json.loads(result.stdout)['status'], 'verified')
