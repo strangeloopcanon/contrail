@@ -3,7 +3,7 @@
 Local-first flight recorder for AI coding sessions, plus a per-repo context layer. Contrail does two separate jobs:
 
 - **Redacted capture and repo context.** The daemon records sessions from Codex, Claude Code, Cursor, Gemini, and DeepSeek Harness into a single local timeline with secret/PII redaction. `memex` pulls recent sessions into a repo's `.context/` folder for agents. Capture stays local.
-- **Native history preservation.** Keep original transcripts and history-only database snapshots from Codex, Cursor, Claude Code and Antigravity. These archives contain unredacted data. Choose [encrypted Google Drive backups](#encrypted-google-drive-backups), [deduplicated local storage](#storage-analysis-and-deduplicated-snapshots) or [portable archives](#native-history-archives).
+- **Native history preservation.** Keep original transcripts and history-only database snapshots from Codex, Cursor, Claude Code and Antigravity. These archives contain unredacted data. Choose [Google Drive backups](#encrypted-google-drive-backups), [deduplicated local storage](#storage-analysis-and-deduplicated-snapshots) or [portable archives](#native-history-archives).
 
 ## Install
 
@@ -128,7 +128,7 @@ contrail drive status
 
 **Save the recovery key off the computer and outside Drive.** Setup prints the key path and a stable folder URL. Keep both. With the key and Google access, `contrail drive restore --latest` can find a backup on a replacement computer. See the [recovery commands](tools/contrail/DRIVE.md#recover-on-another-computer).
 
-Contrail encrypts history and indexes before upload. It downloads and checks new objects before removing the local transfer files. It leaves the original histories intact. You can run `contrail drive backup --if-due-days 14` from an existing scheduler.
+By default, Contrail encrypts history and indexes before upload. For keyless recovery on another computer, [set up a separate unencrypted backup](tools/contrail/DRIVE.md#unencrypted-backups). It downloads and checks new objects before removing the local transfer files. It leaves the original histories intact. You can run `contrail drive backup --if-due-days 14` from an existing scheduler.
 
 Read the [Drive guide](tools/contrail/DRIVE.md) for permissions, offline recovery, failed transfers and the connected Drive adapter.
 
@@ -300,7 +300,7 @@ the macOS LaunchAgent or `contrail up`.
 
 Session capture and memex context stay local and are redacted. Redaction covers common API keys, tokens, JWTs, and emails, but treat logs as sensitive anyway. `memex init` gitignores plaintext sessions; use `memex share` / `memex unlock` for encrypted team sharing via `.context/vault.age`.
 
-Native history archives preserve transcripts and supported database records without redaction. They can contain pasted secrets and personal data. The `history` and `storage` commands create unencrypted archives. Keep them on a private encrypted volume. The `drive` command encrypts history, indexes and commits before upload. Protect local scratch space and the separate recovery key.
+Native history archives preserve transcripts and supported database records without redaction. They can contain pasted secrets and personal data. The `history` and `storage` commands create unencrypted archives. Keep them on a private encrypted volume. The `drive` command encrypts history, indexes and commits by default. With `--unencrypted`, anyone who can download the files can read the history. Protect local scratch space and the separate recovery key.
 
 ## License
 

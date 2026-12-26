@@ -201,7 +201,7 @@ class Google:
         self.owner_check()
         v.validate_folder(self.metadata(root), self.owner)
         groups = self.groups(root)
-        v.require(groups, "no encrypted Drive generations found")
+        v.require(groups, "no Drive generations found")
         group, folder = groups[len(groups)]
         v.validate_folder(self.metadata(folder), self.owner, root, group)
         name = group + "-commit.bin"
@@ -232,8 +232,10 @@ class Google:
         if self.metadata(item_id, missing_ok=True) is None:
             group = v.GROUP.fullmatch(name)
             if data is None and group:
+                groups = self.groups(parent)
                 v.require(
-                    len(self.groups(parent)) + 1 == int(group[1]),
+                    len(groups) + 1 == int(group[1])
+                    and all(g[0][:3] == name[:3] for g in groups.values()),
                     "Drive generation conflict; use the original backup state",
                 )
             attrs = {

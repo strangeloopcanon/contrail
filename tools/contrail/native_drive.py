@@ -191,6 +191,10 @@ def run_exchange(exchange, connector, fn):
             client.perform(exchange.requests)
 
 
+def key_id(key):
+    return None if key is None else pack.sha(key)
+
+
 def setup(args, state):
     owner = v.account(args.owner)
     config = state / "config.json"
@@ -203,9 +207,11 @@ def setup(args, state):
         and home.is_dir(),
         "invalid source home",
     )
-    keypath = private_path(args.key_file or DEFAULT_KEY)
+    plain = getattr(args, "unencrypted", False)
+    v.require(not (plain and args.key_file), "unencrypted mode cannot use a key file")
+    keypath = None if plain else private_path(args.key_file or DEFAULT_KEY)
     v.require(
-        state not in keypath.parents and state != keypath,
+        plain or (state not in keypath.parents and state != keypath),
         "store the key outside backup state",
     )
     folder = args.folder
@@ -219,24 +225,31 @@ def setup(args, state):
         client.owner_check()
         if not folder:
             folder = client.create(
-                state / "folder-request.json", "Contrail encrypted history"
+                state / "folder-request.json",
+                "Contrail unencrypted history"
+                if plain
+                else "Contrail encrypted history",
             )
         v.validate_folder(client.metadata(v.checked_id(folder)), owner)
         v.require(
             not client.groups(folder),
-            "folder already contains encrypted history; recover it or choose an empty folder",
+            "folder already contains Drive history; recover it or choose an empty folder",
         )
     v.checked_id(folder)
-    key = v.load_key(keypath) if keypath.exists() else v.generate_key(keypath)
+    key = (
+        None
+        if plain
+        else (v.load_key(keypath) if keypath.exists() else v.generate_key(keypath))
+    )
     settings = dict(
-        format=v.FORMAT,
+        format=v.PLAIN_FORMAT if key is None else v.FORMAT,
         owner=owner,
         root=folder,
         connector=args.connector,
         home=str(home),
         apps=sorted(set(args.app or pack.APPS)),
-        key_file=str(keypath),
-        key_id=pack.sha(key),
+        key_file=None if plain else str(keypath),
+        key_id=key_id(key),
     )
     v.save(config, settings)
     return {
@@ -244,23 +257,32 @@ def setup(args, state):
         "root": folder,
         "folder_url": "https://drive.google.com/drive/folders/" + folder,
         "connector": args.connector,
-        "recovery_key_file": str(keypath),
-        "next": "Keep a separate offline copy of the key, then run contrail drive backup.",
+        "encrypted": not plain,
+        "recovery_key_file": settings["key_file"],
+        "next": "Anyone with Drive access can read this backup. Run contrail drive backup."
+        if plain
+        else "Keep a separate offline copy of the key, then run contrail drive backup.",
     }
 
 
 def configuration(state):
     config = v.read(state / "config.json")
     v.require(
-        config["format"] == v.FORMAT
+        config["format"] in (v.FORMAT, v.PLAIN_FORMAT)
         and v.account(config["owner"]) == config["owner"]
         and isinstance(config["connector"], bool)
         and v.checked_id(config["root"]),
         "invalid Drive setup",
     )
+    if config["format"] == v.PLAIN_FORMAT:
+        v.require(
+            config["key_file"] is None and config["key_id"] is None,
+            "inconsistent plain Drive configuration",
+        )
+        return config, None
     key = v.load_key(private_path(config["key_file"]))
     v.require(
-        pack.sha(key) == config["key_id"], "recovery key changed; original key required"
+        key_id(key) == config["key_id"], "recovery key changed; original key required"
     )
     return config, key
 
@@ -318,6 +340,16 @@ def cached_path(state, item):
     return state / "verified" / match[1] / item["name"]
 
 
+def transfer_size(ref, doc):
+    total = sum(o["bytes"] for o in doc["objects"]) + ref["bytes"]
+    encrypted = doc["format"] == v.FORMAT
+    return {
+        "encrypted": encrypted,
+        "stored_bytes": total,
+        "encrypted_bytes": total if encrypted else 0,
+    }
+
+
 def publish_receipt(state, ref, doc, ex):
     versions = state / "verified"
     group = ref["group"]
@@ -332,7 +364,7 @@ def publish_receipt(state, ref, doc, ex):
                 status="verified",
                 commit=ref,
                 readback_utc=history.utc(),
-                encrypted_bytes=sum(o["bytes"] for o in doc["objects"]) + ref["bytes"],
+                **transfer_size(ref, doc),
                 verification=doc["verification"],
                 native_histories_deleted=False,
             ),
@@ -364,7 +396,7 @@ def finish(state, ref, doc):
     for item in storage._store(pending / "exchange").iterdir():
         v.require(
             re.fullmatch(
-                r"(?:(?:meta|check)-[A-Za-z0-9_-]+\.json|read-[A-Za-z0-9_-]+\.(?:bin|retried)|id-c1-[0-9]{8}-[a-f0-9]{32}(?:-(?:commit|(?:index|blocks)-[0-9]{5})\.bin)?\.(?:json|reserved))",
+                r"(?:(?:meta|check)-[A-Za-z0-9_-]+\.json|read-[A-Za-z0-9_-]+\.(?:bin|retried)|id-[cp]1-[0-9]{8}-[a-f0-9]{32}(?:-(?:commit|(?:index|blocks)-[0-9]{5})\.bin)?\.(?:json|reserved))",
                 item.name,
             ),
             "unknown transfer evidence; local release stopped",
@@ -384,7 +416,7 @@ def finish(state, ref, doc):
         commit=ref,
         verification=doc["verification"],
         summary=doc["summary"],
-        encrypted_bytes=sum(i["bytes"] for i in doc["objects"]) + ref["bytes"],
+        **transfer_size(ref, doc),
         local_archive_released=True,
     )
 
@@ -421,20 +453,22 @@ def backup(args, state, config, key):
         v.save(
             job_file,
             dict(
-                group=f"c1-{seq:08}-{secrets.token_hex(16)}",
+                group=("p1-" if key is None else "c1-")
+                + f"{seq:08}-{secrets.token_hex(16)}",
                 previous=refs[-1] if refs else None,
                 owner=config["owner"],
                 root=root,
-                key_id=pack.sha(key),
+                key_id=key_id(key),
             ),
         )
     job = v.read(job_file)
     group = job["group"]
     v.require(
         v.GROUP.fullmatch(group)
+        and group.startswith("p1-" if key is None else "c1-")
         and job["owner"] == config["owner"]
         and job["root"] == root
-        and job["key_id"] == pack.sha(key),
+        and job["key_id"] == key_id(key),
         "wrong Drive job or key",
     )
     # A crash can occur between publishing the payload or commit and
@@ -510,7 +544,7 @@ def backup(args, state, config, key):
         objects = ex.upload(payload, folder, prepared["objects"])
         ex.confirm(root, [(folder, group, objects)], download=True)
         descriptor = dict(
-            format=v.FORMAT,
+            format=v.PLAIN_FORMAT if key is None else v.FORMAT,
             owner=config["owner"],
             root=root,
             folder=folder,
@@ -579,7 +613,7 @@ def backup(args, state, config, key):
                     native_import_performed=False,
                 )
             encoded = v.serialize({**descriptor, "verification": proof})
-            v.require(len(encoded) <= v.CONTROL, "oversized encrypted commit")
+            v.require(len(encoded) <= v.CONTROL, "oversized Drive commit")
             v.store_private(commit, v.crypt(key, name, encoded))
         item = v.descriptor(name, v.read_bytes(commit, v.CONTROL + v.OVERHEAD))
         uploaded = ex.upload(pending, folder, [item])[0]
@@ -621,7 +655,7 @@ def remote_chain(ex, root, key, commit_id, expected):
                 and v.OBJECT.fullmatch(name)
                 and name.endswith("-commit.bin")
                 and len(item["parent_ids"]) == 1,
-                "expected an encrypted Drive commit ID",
+                "expected a Drive commit ID",
             )
             group = name[:-11]
             folder = v.checked_id(item["parent_ids"][0])
@@ -629,7 +663,7 @@ def remote_chain(ex, root, key, commit_id, expected):
             checksum = expected or item.get("sha256_checksum")
             if not checksum:
                 # With a trusted ID and no provider digest, derive a candidate
-                # hash from the fetched bytes. The AEAD must still open.
+                # hash from the fetched bytes. Validate the selected format below.
                 v.validate_folder(ex.metadata([folder])[folder], ex.owner, root, group)
                 v.require(item["mime_type"] == v.BINARY, "invalid commit type")
                 req = {"id": commit_id, "name": name, "bytes": length}
@@ -655,12 +689,14 @@ def remote_chain(ex, root, key, commit_id, expected):
 
 
 def recover(args):
+    plain = getattr(args, "unencrypted", False)
+    v.require(not (plain and args.key_file), "unencrypted mode cannot use a key file")
     visible = None
     if args.commit or args.latest:
         owner = v.account(args.owner)
         root = v.checked_id(args.folder)
         pin = pack.digest(args.commit_sha256) if args.commit_sha256 else None
-        key = v.load_key(private_path(args.key_file or DEFAULT_KEY))
+        key = None if plain else v.load_key(private_path(args.key_file or DEFAULT_KEY))
         connector = args.connector
         if args.latest:
             v.require(
@@ -673,6 +709,7 @@ def recover(args):
         v.require(
             not any(
                 [
+                    plain,
                     args.owner,
                     args.folder,
                     args.key_file,
@@ -731,7 +768,7 @@ def recover(args):
                         root,
                         commit,
                         pin,
-                        pack.sha(key),
+                        key_id(key),
                         args.command,
                         str(dest),
                         getattr(args, "member", None),
@@ -857,15 +894,15 @@ def main():
     parser = argparse.ArgumentParser(prog="contrail drive", description=__doc__)
     cmds = parser.add_subparsers(dest="command", required=True)
     for cmd, label in [
-        ("setup", "Configure Google Drive and create or reuse a private recovery key"),
+        ("setup", "Configure encrypted (default) or unencrypted Google Drive backups"),
         ("status", "Check the key and local receipts without network access"),
         (
             "backup",
-            "Capture, encrypt, upload, authenticate and verify a backup or resume a pending one",
+            "Capture, package, upload, authenticate and verify a backup or resume a pending one",
         ),
         (
             "catalog",
-            "Search a remote snapshot by downloading only its encrypted metadata",
+            "Search a remote snapshot by downloading only its metadata",
         ),
         ("verify", "Authenticate, decode and check a snapshot directly from Drive"),
         ("restore", "Recover from Drive into a new offline directory"),
@@ -885,6 +922,11 @@ def main():
                 help="positive decoded data budget (default 98304)",
             )
         if cmd not in ("status", "backup"):
+            p.add_argument(
+                "--unencrypted",
+                action="store_true",
+                help="Plain backup or explicit recovery without a key. Anyone with file access can read the data.",
+            )
             p.add_argument("--owner", required=cmd == "setup", help="exact owner email")
             p.add_argument("--folder", help="private parent Drive folder ID")
             p.add_argument(
@@ -978,7 +1020,8 @@ def main():
                     refs, docs = cached(state, config, key)
                     result = {
                         "status": "ok",
-                        "recovery_key_present": True,
+                        "encrypted": key is not None,
+                        "recovery_key_present": key is not None,
                         "connector": config["connector"],
                         "owner": config["owner"],
                         "folder": config["root"],
@@ -995,9 +1038,13 @@ def main():
                         if docs
                         else None,
                         "recovery_key_file": config["key_file"],
-                        "off_device_key_backup": "unverified",
+                        "off_device_key_backup": "unverified"
+                        if key is not None
+                        else None,
                         "next": "Run contrail drive backup"
                         if not refs or (state / "pending").exists()
+                        else "Use contrail drive restore with a new destination."
+                        if key is None
                         else "Store the key off-device. Use contrail drive restore with a new destination.",
                         "network_checked": False,
                     }

@@ -54,7 +54,10 @@ class Service:
         }
         self.items[key] = item
         if body is not None:
-            assert TEST_BYTES not in body
+            if plain:
+                assert body.startswith(b"CTPLAIN1")
+            else:
+                assert TEST_BYTES not in body
             self.bodies[key] = body
             item["size"] = str(len(body))
             item["sha256Checksum"] = hashlib.sha256(body).hexdigest()
@@ -117,100 +120,117 @@ def run(*arguments):
         return json.loads(out.getvalue())
 
 
-with tempfile.TemporaryDirectory() as root:
-    root = Path(root).resolve()
-    os.umask(0o077)
-    source = root / "profile"
-    item = ".claude/history.jsonl"
-    (source / item).parent.mkdir(parents=True)
-    (source / item).write_bytes(TEST_BYTES)
-    folder = root / "state"
-    key = root / "key"
-    service = Service()
+for plain in (False, True):
+    with tempfile.TemporaryDirectory() as root:
+        root = Path(root).resolve()
+        os.umask(0o077)
+        source = root / "profile"
+        item = ".claude/history.jsonl"
+        (source / item).parent.mkdir(parents=True)
+        (source / item).write_bytes(TEST_BYTES)
+        folder = root / "state"
+        key = root / "key"
+        mode = ["--unencrypted"] if plain else ["--key-file", key]
+        service = Service()
 
-    def gcloud(args, **kwargs):
-        assert (
-            args[1:4] == ["auth", "print-access-token", "--account"]
-            and args[4] == EMAIL
-        )
-        return SimpleNamespace(stdout=b"placeholder\n", returncode=0)
+        def gcloud(args, **kwargs):
+            assert (
+                args[1:4] == ["auth", "print-access-token", "--account"]
+                and args[4] == EMAIL
+            )
+            return SimpleNamespace(stdout=b"placeholder\n", returncode=0)
 
-    original = google.subprocess.run
-    with patch.object(
-        google.urllib.request, "build_opener", return_value=service
-    ), patch.object(google.shutil, "which", return_value="gcloud"), patch.object(
-        google.subprocess, "run", wraps=google.subprocess.run
-    ) as command:
-        # Keep real process pipes for RustCrypto.
-        command.side_effect = (
-            lambda a, **k: gcloud(a, **k) if a[0] == "gcloud" else original(a, **k)
-        )
-        args = ["--state", folder]
-        assert (
-            run("setup", "--owner", EMAIL, "--key-file", key, "--home", source, *args)[
-                "status"
-            ]
-            == "configured"
-        )
-        first = run("backup", *args)
-        assert first["status"] == "verified"
-        assert set(service.gets) == set(service.bodies)
-        old = set(service.gets)
-        service.gets.clear()
-        (source / item).write_bytes(TEST_BYTES + b"new")
-        second = run("backup", *args)
-        assert second["verification"]["mode"] == "incremental"
-        assert not old.intersection(service.gets)
-        service.gets.clear()
-        destination = root / "recovered"
-        assert run("restore", *args, "--destination", destination)["source"] == "drive"
-        assert (destination / item).read_bytes() == TEST_BYTES + b"new"
-        assert (
-            second["commit"]["id"] in service.gets
-            and first["commit"]["id"] in service.gets
-        )
-        assert not list(folder.rglob("*-blocks-*.bin"))
-        parent = service.items[second["commit"]["folder"]]["parents"][0]
-        try:
-            run(
-                "setup",
+        original = google.subprocess.run
+        with patch.object(
+            google.urllib.request, "build_opener", return_value=service
+        ), patch.object(google.shutil, "which", return_value="gcloud"), patch.object(
+            google.subprocess, "run", wraps=google.subprocess.run
+        ) as command:
+            # Keep real process pipes for RustCrypto.
+            command.side_effect = (
+                lambda a, **k: gcloud(a, **k) if a[0] == "gcloud" else original(a, **k)
+            )
+            args = ["--state", folder]
+            assert (
+                run("setup", "--owner", EMAIL, *mode, "--home", source, *args)["status"]
+                == "configured"
+            )
+            assert key.exists() == (not plain)
+            state = run("status", *args)
+            assert state["encrypted"] is not plain
+            assert state["recovery_key_present"] is not plain
+            first = run("backup", *args)
+            assert first["encrypted"] is not plain and first["stored_bytes"] > 0
+            assert first["commit"]["name"].startswith("p1-" if plain else "c1-")
+            assert first["status"] == "verified"
+            assert set(service.gets) == set(service.bodies)
+            old = set(service.gets)
+            service.gets.clear()
+            (source / item).write_bytes(TEST_BYTES + b"new")
+            second = run("backup", *args)
+            assert second["verification"]["mode"] == "incremental"
+            assert not old.intersection(service.gets)
+            service.gets.clear()
+            destination = root / "recovered"
+            assert (
+                run("restore", *args, "--destination", destination)["source"] == "drive"
+            )
+            assert (destination / item).read_bytes() == TEST_BYTES + b"new"
+            assert (
+                second["commit"]["id"] in service.gets
+                and first["commit"]["id"] in service.gets
+            )
+            assert not list(folder.rglob("*-blocks-*.bin"))
+            parent = service.items[second["commit"]["folder"]]["parents"][0]
+            try:
+                run(
+                    "setup",
+                    "--owner",
+                    EMAIL,
+                    "--key-file",
+                    key,
+                    "--home",
+                    source,
+                    "--state",
+                    root / "unrelated",
+                    "--folder",
+                    parent,
+                )
+            except ValueError as exc:
+                assert "already contains" in str(exc)
+            else:
+                raise AssertionError("a second chain would break automatic recovery")
+            # Loss of local state should not require a per-run ID kept elsewhere.
+            standalone = [
                 "--owner",
                 EMAIL,
-                "--key-file",
-                key,
-                "--home",
-                source,
-                "--state",
-                root / "unrelated",
                 "--folder",
-                parent,
-            )
-        except ValueError as exc:
-            assert "already contains" in str(exc)
-        else:
-            raise AssertionError("a second chain would break automatic recovery")
-        # Loss of local state should not require a per-run ID kept elsewhere.
-        standalone = [
-            "--owner",
-            EMAIL,
-            "--folder",
-            service.items[second["commit"]["folder"]]["parents"][0],
-            "--key-file",
-            key,
-            "--state",
-            root / "blank",
-            "--latest",
-        ]
-        assert run("catalog", *standalone)["commit_id"] == second["commit"]["id"]
-        offline = root / "offline"
-        recovered = run("restore", *standalone, "--destination", offline)
-        assert recovered["commit_id"] == second["commit"]["id"]
-        assert (offline / item).read_bytes() == TEST_BYTES + b"new"
-        assert not (root / "blank").exists()
-        service.items[second["commit"]["id"]]["trashed"] = True
-        try:
-            run("verify", *standalone)
-        except ValueError as exc:
-            assert "unique commit" in str(exc)
-        else:
-            raise AssertionError("must not silently fall back to an older tip")
+                service.items[second["commit"]["folder"]]["parents"][0],
+                *mode,
+                "--state",
+                root / "blank",
+                "--latest",
+            ]
+            assert run("catalog", *standalone)["commit_id"] == second["commit"]["id"]
+            if plain:
+                import shutil
+
+                shutil.rmtree(folder)
+                shutil.rmtree(source)
+                assert not key.exists()
+                with patch.object(
+                    v, "load_key", side_effect=AssertionError("unexpected key read")
+                ):
+                    assert run("verify", *standalone)["status"] == "verified"
+            offline = root / "offline"
+            recovered = run("restore", *standalone, "--destination", offline)
+            assert recovered["commit_id"] == second["commit"]["id"]
+            assert (offline / item).read_bytes() == TEST_BYTES + b"new"
+            assert not (root / "blank").exists()
+            service.items[second["commit"]["id"]]["trashed"] = True
+            try:
+                run("verify", *standalone)
+            except ValueError as exc:
+                assert "unique commit" in str(exc)
+            else:
+                raise AssertionError("must not silently fall back to an older tip")
