@@ -1,8 +1,8 @@
 [package]
 name = "contrail-cli"
-version = "0.1.13"
+version = "0.1.14"
 edition = "2024"
-description = "Contrail CLI: deduplicated native history, encrypted Drive backups, recovery and session import"
+description = "Contrail CLI: deduplicated native history, encrypted and keyless Drive backups, recovery and session import"
 license = "MIT"
 repository = "https://github.com/strangeloopcanon/contrail"
 
