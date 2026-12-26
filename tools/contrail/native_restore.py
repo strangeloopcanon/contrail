@@ -7,8 +7,8 @@ import tempfile
 
 
 def _restore_helper(name):
-    # The installed Rust CLI concatenates this module before native_history.
-    # Checkout execution imports it normally; defer the import to avoid a cycle.
+    # Older joined recovery tools share globals. Embedded modules and checkout
+    # execution defer this import to avoid a cycle.
     if name in globals():
         return globals()[name]
     import native_history

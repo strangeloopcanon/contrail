@@ -1,6 +1,6 @@
 [package]
 name = "scrapers"
-version = "0.1.5"
+version = "0.1.6"
 edition = "2021"
 description = "Contrail scrapers and normalization library for local AI coding session logs"
 license = "MIT"
@@ -9,13 +9,11 @@ repository = "https://github.com/strangeloopcanon/contrail"
 [dependencies]
 contrail-types = { path = "../contrail_types", version = "0.1.4" }
 notify = "6.1.1"
-notify-debouncer-full = "0.3.1"
-rusqlite = { version = "0.31.0", features = ["bundled"] }
+rusqlite = { version = "0.41.0", features = ["bundled"] }
 walkdir = "2.5.0"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 anyhow = "1.0"
-thiserror = "1.0"
 tracing = "0.1"
 tokio = { version = "1.37.0", features = ["full"] }
 regex = "1.10.4"

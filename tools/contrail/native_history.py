@@ -17,8 +17,7 @@ import tempfile
 import time
 import uuid
 
-# The Rust binary concatenates adapters before this module. Direct source
-# execution remains useful for tests and connector orchestration from a checkout.
+# Support both the embedded modules and older concatenated recovery tools.
 if 'discover' not in globals():
     from native_sources import discover, sanitize_desktop_snapshot, sanitize_codex_snapshot, sanitize_antigravity_snapshot
     from native_retention import retention_plan
@@ -96,31 +95,50 @@ def fingerprint(path):
 @contextlib.contextmanager
 def sqlite_reader(path, destination, max_bytes):
     """Open live read-only SQLite, or a stable private copy of a closed store."""
-    connection = sqlite3.connect(path.as_uri() + '?mode=ro', uri=True, timeout=5)
-    try:
-        connection.execute('PRAGMA journal_mode').fetchone()
-    except sqlite3.OperationalError as error:
-        connection.close()
-        # Some closed WAL-header stores cannot be queried read-only without
-        # creating live sidecars. Never use immutable mode on a live database.
-        sidecars = [Path(str(path) + suffix) for suffix in ('-wal', '-shm', '-journal')]
-        def absent():
-            return all(not item.exists() and not item.is_symlink() for item in sidecars)
-        if str(error) != 'unable to open database file' or not absent():
-            raise
-        with tempfile.TemporaryDirectory(prefix='closed-store-', dir=destination.parent) as folder:
-            copied = Path(folder) / 'store.sqlite'
-            snapshot_file({'path': str(path), 'app': 'private-copy', 'sqlite': False}, copied, max_bytes)
-            if not absent():
-                raise ValueError('SQLite sidecar appeared during closed-store copy')
-            with contextlib.closing(sqlite3.connect(copied.as_uri() + '?mode=ro&immutable=1', uri=True)) as reader:
-                yield reader, True
-    else:
-        with contextlib.closing(connection):
-            yield connection, False
+    sidecars = [Path(str(path) + suffix) for suffix in ('-wal', '-shm', '-journal')]
+    def absent():
+        return all(not item.exists() and not item.is_symlink() for item in sidecars)
+    # mode=ro alone can create WAL/SHM next to a closed database on a writable
+    # volume. Inspect its header before allowing SQLite to open that pathname.
+    with path.open('rb') as stream:
+        wal_header = stream.read(20)[18:20] == b'\x02\x02'
+    wal, shm, journal = sidecars
+    if not wal_header or (wal.exists() and shm.exists()):
+        connection = sqlite3.connect(path.as_uri() + '?mode=ro', uri=True, timeout=5)
+        try:
+            connection.execute('PRAGMA journal_mode').fetchone()
+        except sqlite3.OperationalError as error:
+            connection.close()
+            if str(error) != 'unable to open database file' or not absent():
+                raise
+        else:
+            with contextlib.closing(connection):
+                yield connection, False
+            return
+    with tempfile.TemporaryDirectory(prefix='closed-store-', dir=destination.parent) as folder:
+        copied = Path(folder) / 'store.sqlite'
+        # Interrupted/copy-only WAL stores can have committed pages but no
+        # SHM. Preserve those pages and let SQLite rebuild SHM only here.
+        def generation():
+            return [fingerprint(regular_path(p)) if p.exists() or p.is_symlink() else None
+                    for p in [path, wal, shm, journal]]
+        before = generation()
+        if before[3]:
+            raise ValueError('rollback journal present during closed-store copy')
+        if before[1] and before[0][2] + before[1][2] > max_bytes:
+            raise ValueError('database and WAL exceed snapshot scratch limit')
+        snapshot_file({'path': str(path), 'app': 'private-copy', 'sqlite': False}, copied, max_bytes)
+        if before[1]:
+            snapshot_file({'path': str(wal), 'app': 'private-copy', 'sqlite': False},
+                          Path(str(copied) + '-wal'), max_bytes - copied.stat().st_size)
+        if before != generation():
+            raise ValueError('SQLite database or sidecars changed during closed-store copy')
+        uri = copied.as_uri() + ('?mode=ro' if before[1] else '?mode=ro&immutable=1')
+        with contextlib.closing(sqlite3.connect(uri, uri=True)) as reader:
+            yield reader, True
 
 
-def snapshot_file(source, destination, max_bytes, deadline_seconds=60):
+def snapshot_file(source, destination, max_bytes, deadline_seconds=60, reader=None):
     path = regular_path(source['path'])
     observed_stat = path.stat()
     # Closed-store fallback holds a private copy plus its backup, then removes
@@ -144,8 +162,7 @@ def snapshot_file(source, destination, max_bytes, deadline_seconds=60):
                 raise ValueError('SQLite snapshot exceeds scratch limit')
             if time.monotonic() > deadline:
                 raise ValueError('SQLite online backup exceeded time limit')
-        # mode=ro prevents creation or recovery writes to the live store.
-        with sqlite_reader(path, destination, max_bytes) as (src, quiescent_copy):
+        with (reader or sqlite_reader)(path, destination, max_bytes) as (src, quiescent_copy):
             # A WAL reader can pin a committed version without blocking writers.
             # Without a read transaction, each concurrent commit may restart a
             # large online backup indefinitely. Rollback-journal stores retain
@@ -190,7 +207,7 @@ def snapshot_file(source, destination, max_bytes, deadline_seconds=60):
             projection = sanitize_antigravity_snapshot(destination, max_bytes=max_bytes)
         if destination.stat().st_size > max_bytes:
             raise ValueError('SQLite snapshot exceeds scratch limit')
-        boundary = ('Stable closed-store copy; live sidecars absent before and after; private SQLite backup'
+        boundary = ('Stable closed-store copy; database and sidecars checked; private SQLite backup'
                     if quiescent_copy else 'Pinned WAL read transaction and SQLite online backup; committed transactions; per-database boundary'
                     if pinned else 'SQLite online backup; committed transactions; per-database boundary')
     else:

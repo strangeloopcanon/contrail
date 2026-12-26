@@ -1,5 +1,23 @@
 # Native history verification
 
+## Encrypted Google Drive
+
+Run `make check` and `make test`. The native CLI fixture uses the packaged encryption path and a disposable Drive substitute. It checks interrupted uploads, damaged downloads, fresh verification, three generations and recovery after removing the disposable source and state directories. A local Google API fixture exercises the gcloud path, newest-generation lookup and recovery without local state. The Python tests exercise transfer evidence, permissions, key handling, bounded reads and interrupted writes. No live accounts are required for these tests.
+
+For an authorized live test, check the active account and the exact private parent. Upload through the chosen adapter. Check the final receipt and confirm that no payload remains locally. Recover from the saved Drive commit ID with the key and an empty state directory. Check all file hashes and SQLite integrity. Test a subsequent generation and recover a member independently. Distinguish cloud readback, offline recovery and native application import. See the [Drive guide](DRIVE.md).
+
+## Local storage commands
+
+Run `make check` and `make test`. The Rust integration test executes the compiled CLI from a disposable directory outside the checkout. It exercises both storage recovery and the portable history path. The Python fixtures cover WAL staging, metadata-only inspection, byte-for-byte recovery, insertion shifts, interrupted writes, corrupted packs, reappearing files, private destinations and payload budgets.
+
+To check the size comparison, `test_native_storage.py` runs real portable backups over the same fixtures as the block store. It requires exact agreement with the portable archive length for a baseline, a changed snapshot, an identical reappearance and a no-change snapshot. Additional fixtures verify local-only automation transcript discovery and plain or compressed path matching without following database paths.
+
+On Python 3.14 or later, `test_native_dictionary.py` checks mixed v1 and v2 recovery. It exercises corrupt bases, malformed and chained references, repeated upgrades, decoder bounds and exact verification limits. For a large real store, inspect `required_expanded_mib` and pass a sufficient `--max-expanded-mib` to archive, verify, compare and restore.
+
+For an authorized real-data trial, keep a private store outside application profiles. Capture two generations and record their IDs. Run `storage compare` and `storage verify` for each ID. Restore the latest generation into a fresh directory and recover an older version separately. Compare file SHA-256 values with the chosen catalog and check projected databases offline. Report unsupported sources separately. Keep native histories, existing backup chains and schedules intact. See [storage limits](STORAGE.md).
+
+## Portable archives
+
 The native-history engine is embedded in both the standalone CLI and the all-in-one package. It uses Python 3 with SQLite and the standard library; no new Rust or Python dependencies are required.
 
 The contract gates are `make check` (workspace formatting and clippy with warnings denied) and `make test` (workspace Rust tests, including the disposable Python history fixtures). Release 0.1.6 CLI / 0.1.5 bundle: `make check`, `make test` and `git diff --check` passed; the test bridge ran 79 Python fixtures. LLM live checks are not applicable to this archive path.

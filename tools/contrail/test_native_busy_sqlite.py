@@ -73,6 +73,10 @@ class BusySQLiteSnapshotTests(unittest.TestCase):
         before = hashlib.sha256(source_path.read_bytes()).digest()
         writer = sqlite3.connect(source_path, timeout=5)
         self.addCleanup(writer.close)
+        # connect() is lazy. Establish an active WAL before snapshot discovery
+        # so the fixture exercises the concurrent online-backup branch.
+        self.assertEqual(writer.execute("SELECT counter FROM state").fetchone(), (0,))
+        self.assertTrue(Path(str(source_path) + "-wal").exists())
         commits = 0
 
         def commit_writer_update():

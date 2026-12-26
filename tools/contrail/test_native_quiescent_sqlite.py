@@ -61,7 +61,7 @@ class QuiescentSQLiteSnapshotTests(unittest.TestCase):
 
         return real_connect, connect, databases
 
-    def test_falls_back_to_private_immutable_copy_only_for_quiescent_wal_header(self):
+    def test_closed_wal_is_copied_before_any_native_sqlite_connection(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()
             source_path = root / "source.sqlite"
@@ -91,11 +91,24 @@ class QuiescentSQLiteSnapshotTests(unittest.TestCase):
             self.assertTrue(all(not directory.exists() for directory in temp_dirs))
             live_uris = [item for item in databases if item.startswith(source_path.as_uri())]
             immutable_uris = [item for item in databases if "immutable=1" in item]
-            self.assertTrue(live_uris)
+            self.assertEqual(live_uris, [])
             self.assertTrue(immutable_uris)
-            self.assertTrue(all("immutable=1" not in item for item in live_uris))
             self.assertTrue(all(any(item.startswith(directory.as_uri()) for directory in temp_dirs)
                                 for item in immutable_uris))
+
+    def test_failed_open_of_quiescent_non_wal_store_still_uses_private_fallback(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source_path = Path(directory).resolve() / "source.sqlite"
+            destination = source_path.with_name("snapshot.sqlite")
+            with contextlib.closing(sqlite3.connect(source_path)) as db:
+                db.execute("PRAGMA journal_mode=DELETE")
+                db.execute("CREATE TABLE fixture (value TEXT)")
+            _, connect, databases = self._mock_first_live_query(source_path)
+            with mock.patch.object(history.sqlite3, "connect", side_effect=connect):
+                history.snapshot_file(self._source(source_path), destination, 4 * 1024 * 1024)
+            self.assertTrue(any(item.startswith(source_path.as_uri()) for item in databases))
+            self.assertTrue(any("immutable=1" in item for item in databases))
+            self.assertEqual(set(source_path.parent.iterdir()), {source_path, destination})
 
     def test_a_sidecar_appearing_during_stable_copy_rejects_fallback(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -125,6 +138,29 @@ class QuiescentSQLiteSnapshotTests(unittest.TestCase):
             self.assertTrue(copied)
             self.assertEqual(hashlib.sha256(source_path.read_bytes()).digest(), before)
             self.assertTrue(Path(str(source_path) + "-journal").exists())
+
+    def test_wal_without_shm_recovers_commits_without_creating_native_sidecars(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            original = root / "original.sqlite"
+            source = root / "source.sqlite"
+            wal = Path(str(source) + "-wal")
+            with contextlib.closing(sqlite3.connect(original)) as db:
+                db.execute("PRAGMA journal_mode=WAL")
+                db.execute("CREATE TABLE fixture(value TEXT)")
+                db.execute("INSERT INTO fixture VALUES('committed')")
+                db.commit()
+                source.write_bytes(original.read_bytes())
+                wal.write_bytes(Path(str(original) + "-wal").read_bytes())
+            before = (source.read_bytes(), wal.read_bytes())
+            with self.assertRaisesRegex(ValueError, "scratch limit"):
+                history.snapshot_file(self._source(source), root / "small", 2 * len(before[0]))
+            target = root / "snapshot"
+            history.snapshot_file(self._source(source), target, 8 * 1024**2)
+            self.assertEqual(before, (source.read_bytes(), wal.read_bytes()))
+            self.assertFalse(Path(str(source) + "-shm").exists())
+            with contextlib.closing(sqlite3.connect(target)) as recovered:
+                self.assertEqual(recovered.execute("SELECT value FROM fixture").fetchone(), ("committed",))
 
     def test_projected_closed_store_copy_is_removed_before_compaction(self):
         for app, sanitizer_name in (("codex", "sanitize_codex_snapshot"),

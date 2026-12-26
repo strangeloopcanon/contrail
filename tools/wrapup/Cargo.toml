@@ -1,6 +1,6 @@
 [package]
 name = "wrapup"
-version = "0.1.4"
+version = "0.1.5"
 edition = "2024"
 description = "Contrail year-in-code report generator"
 license = "MIT"
@@ -12,6 +12,6 @@ chrono = { version = "0.4", features = ["serde"] }
 contrail-types = { path = "../../contrail_types", version = "0.1.4" }
 dirs = "5.0.1"
 reqwest = { version = "0.12.4", features = ["blocking", "json", "rustls-tls"] }
-rusqlite = { version = "0.31.0", features = ["bundled"] }
+rusqlite = { version = "0.41.0", features = ["bundled"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
