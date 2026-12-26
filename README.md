@@ -116,6 +116,22 @@ events rather than private reasoning or packed streaming deltas.
 memex explain abc123    # which sessions produced this diff?
 ```
 
+## Storage analysis and deduplicated snapshots
+
+Use `contrail storage analyze --deep` to measure supported histories by app, find exact file duplicates and measure repeated Codex thread fields. The report counts thread references without a matching transcript. A match inside a live database does not establish that it is safe to delete.
+
+```sh
+contrail storage analyze --deep --summary
+contrail storage archive --store "$HOME/Private/contrail-store"
+contrail storage verify --store "$HOME/Private/contrail-store"
+contrail storage compare --store "$HOME/Private/contrail-store"
+contrail storage restore --store "$HOME/Private/contrail-store" --destination "$HOME/Private/recovered"
+```
+
+Repeat `archive` with the same store to reuse blocks across files and versions. Changed SQLite blocks can use earlier bytes as compression dictionaries. Each snapshot passes reconstruction, SHA-256 and SQLite integrity checks before it becomes visible. The optional comparison measures the equivalent portable backup payload without saving a second copy.
+
+This opt-in local store includes standard Codex automation transcripts and contains sensitive, unencrypted history. Keep the entire store on a private encrypted volume. It has no uploader, automatic pruning or live import. Existing `history` backups and their cloud workflow remain separate. Read the [storage guide](tools/contrail/STORAGE.md) for recovery, limits and the meaning of the measurements.
+
 ## Native history archives
 
 `contrail history` preserves supported native history from Codex, Cursor, Claude Code and Antigravity, including original transcripts and coherent history-only SQLite snapshots. It does not use the daemon or the redacted master log, and it never changes live app histories. Each run is a folder of numbered compressed parts, plus a manifest, hashes and a verification receipt. Catalog browsing, restore planning and selected extraction require `contrail-cli` 0.1.7 or `contrails` 0.1.6 or later. Antigravity native backup requires CLI 0.1.8 or bundle 0.1.7.

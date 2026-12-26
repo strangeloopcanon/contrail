@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- Add `contrail storage` for local history analysis, deduplicated snapshots, size comparisons and verified full or selected recovery.
+- Compress changed SQLite blocks against earlier independent blocks when that saves space. Count the extra reads in verification and recovery limits.
+- Include named Codex automation transcripts in local storage and report unmatched thread paths. Preserve the portable backup scope.
+- Recognize the Antigravity summary layout with pin and parent conversation fields. Reject partial and unknown layouts.
+- Capture closed WAL databases and incomplete WAL pairs on private copies so SQLite can create its helper files there.
+- Load the embedded Python modules through a private pipe to avoid command length limits.
+
 ## contrail-cli 0.1.12 / contrails 0.1.11
 
 - Replace the withdrawn `clipboard-win` 5.4.1 and `pin-project-lite` 0.2.16 in locked builds with 5.4.3 and 0.2.19, respectively.

@@ -15,7 +15,6 @@ _EXCLUSIONS = [
     "Credentials, auth, settings, plugins, extensions, caches, diagnostic logs, shell environments, and source workspaces are excluded.",
     "SQLite WAL/SHM sidecars are excluded; databases use online backup. Codex, Cursor desktop and Antigravity snapshots are history projections with auth/settings namespaces removed, not byte-identical full profiles.",
     "Cursor retrieval indexes, MCP state/auth, worker logs, terminals, and workspace trust markers are excluded.",
-    "Codex generated worktrees, automations, memories, and application configuration are excluded.",
     "Antigravity account/config, MCP, binaries, implicit context, code tracker and general app state are excluded; derived search indexes are omitted from history projections.",
 ]
 
@@ -57,7 +56,35 @@ def _children(path, exclusions):
     return result
 
 
-def discover(home: Path):
+_AUTOMATION_ROLLOUT = re.compile(
+    r"rollout-[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}-[0-9]{2}-[0-9]{2}-"
+    r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\.jsonl(?:\.zst)?"
+)
+
+
+def _automation_rollouts(codex, exclusions, unsupported):
+    """Only flat or year/month/day rollouts in a named automation's transcript tree."""
+    date_parts = (r"[0-9]{4}", r"[0-9]{2}", r"[0-9]{2}")
+    for automation, info in _children(codex / "automations", exclusions):
+        if not stat.S_ISDIR(info.st_mode) or automation.name.startswith("."):
+            continue
+        for folder in ("sessions", "archived_sessions"):
+            pending = [(automation / folder, 0)]
+            while pending:
+                parent, depth = pending.pop()
+                for path, info in _children(parent, exclusions):
+                    if stat.S_ISDIR(info.st_mode):
+                        if depth < 3 and re.fullmatch(date_parts[depth], path.name):
+                            pending.append((path, depth + 1))
+                        else:
+                            unsupported.append("unknown automation session directory excluded: " + str(path))
+                    elif depth in (0, 3) and info.st_nlink == 1 and _AUTOMATION_ROLLOUT.fullmatch(path.name):
+                        yield path
+                    else:
+                        unsupported.append("unrecognized automation session file excluded: " + str(path))
+
+
+def discover(home: Path, *, include_automation_sessions=False):
     """Return deterministic file sources relative to an absolute, non-symlink home.
 
     Missing apps are ordinary. Permission failures abort discovery rather than
@@ -89,6 +116,8 @@ def discover(home: Path):
             unsupported.append("expected regular history file: " + str(path))
             return
         relative = str(path.relative_to(home))
+        if relative.startswith(".codex/automations/") and info.st_nlink != 1:
+            raise ValueError("automation transcript link count changed during discovery")
         if relative not in seen:
             seen.add(relative)
             inventory["sources"].append({"app": app, "path": str(path),
@@ -118,6 +147,15 @@ def discover(home: Path):
     for directory in ("sessions", "archived_sessions"):
         tree("codex", codex / directory,
              lambda path: path.name.endswith((".jsonl", ".jsonl.zst")))
+    if include_automation_sessions:
+        # Keep the portable backup's original scope. Only local storage opts in.
+        exclusions.append(
+            "Codex worktrees, memories, configuration and automation files other than named session rollouts are excluded."
+        )
+        for path in _automation_rollouts(codex, exclusions, unsupported):
+            add("codex", path)
+    else:
+        exclusions.append("Codex generated worktrees, automations, memories, and application configuration are excluded.")
     for name in ("session_index.jsonl", "history.jsonl"):
         add("codex", codex / name)
     for path, info in _children(codex, exclusions):
@@ -372,7 +410,12 @@ def sanitize_desktop_snapshot(path: Path, max_bytes=None):
         for kind, name in schema:
             if kind != "table":
                 continue
-            columns = {row[1] for row in connection.execute("PRAGMA table_info(" + quote(name) + ")")}
+            if name not in ("ItemTable", "cursorDiskKV", "composerHeaders"):
+                continue
+            fields = connection.execute("PRAGMA table_xinfo(" + quote(name) + ")").fetchall()
+            if any(row[6] != 0 for row in fields):
+                raise ValueError("unrecognized Cursor history schema: " + name)
+            columns = {row[1] for row in fields}
             if name in ("ItemTable", "cursorDiskKV") and columns != {"key", "value"}:
                 raise ValueError("unrecognized Cursor history schema: " + name)
             if name == "composerHeaders" and (
@@ -463,7 +506,14 @@ def sanitize_antigravity_snapshot(path: Path, max_bytes=None):
         for name in tables & permitted:
             column_info = connection.execute("PRAGMA table_xinfo(" + quote(name) + ")").fetchall()
             columns = {row[1] for row in column_info}
-            if (columns != set(_ANTIGRAVITY_COLUMNS[name].split())
+            expected = set(_ANTIGRAVITY_COLUMNS[name].split())
+            layouts = [expected]
+            if name == "conversation_summaries":
+                # CLI adds these five history fields together. A partial
+                # migration or a further unknown column must still fail.
+                layouts.append(expected | {"non_top_level", "pinned", "coordinator",
+                                           "has_waiting_steps", "spawner_conversation_id"})
+            if (columns not in layouts
                     or any(row[6] != 0 for row in column_info)):
                 raise ValueError("unrecognized Antigravity history schema: " + name)
             definition = next(sql for kind, table, sql in schema if kind == "table" and table == name)
@@ -552,7 +602,10 @@ def sanitize_codex_snapshot(path: Path, max_bytes=None):
         # Validate before any mutation. A familiar table name with extra columns
         # could be a future credential-bearing schema and must not pass silently.
         for name in tables & permitted:
-            columns = {row[1] for row in connection.execute("PRAGMA table_info(" + quote(name) + ")")}
+            fields = connection.execute("PRAGMA table_xinfo(" + quote(name) + ")").fetchall()
+            if any(row[6] != 0 for row in fields):
+                raise ValueError("unrecognized Codex history schema: " + name)
+            columns = {row[1] for row in fields}
             expected = set(_CODEX_TABLE_COLUMNS[name].split())
             required = {"id", "rollout_path"} if name == "threads" else {"parent_thread_id", "child_thread_id"} if name == "thread_spawn_edges" else {"thread_id"} if name.startswith("thread_") and name != "thread_sections" else set()
             if not columns or not columns.issubset(expected) or not required.issubset(columns):

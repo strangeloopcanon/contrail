@@ -32,17 +32,18 @@ class NativeRecoveryCliTests(unittest.TestCase):
         for part in json.loads((base / 'manifest.json').read_text())['parts']:
             (base / part['name']).unlink()
         directory = Path(__file__).parent
-        # Match the Rust include_str! ordering. Functions must resolve shared
-        # helpers without relying on a checkout import at runtime.
-        engine = '\n'.join((directory / name).read_text() for name in (
+        # Retain coverage of older joined engines without using a large argv.
+        # The binary integration test separately checks the module loader.
+        self.engine = '\n'.join((directory / name).read_text() for name in (
             'native_sources.py', 'native_retention.py', 'native_restore.py', 'native_history.py'))
         self.launchers = {
             'checkout': [sys.executable, str(directory / 'native_history.py')],
-            'embedded': [sys.executable, '-c', engine],
+            'embedded': [sys.executable, '-I', '-c', 'import sys; exec(sys.stdin.read())'],
         }
 
     def invoke(self, launcher, *args):
         return subprocess.run(self.launchers[launcher] + list(args), cwd=self.root,
+                              input=self.engine if launcher == 'embedded' else None,
                               capture_output=True, text=True, timeout=30)
 
     def test_metadata_commands_and_selected_extraction_with_released_parent(self):

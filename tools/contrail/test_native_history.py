@@ -235,10 +235,11 @@ class NativeHistoryTests(unittest.TestCase):
         engine = '\n'.join((directory / name).read_text() for name in (
             'native_sources.py', 'native_retention.py', 'native_restore.py', 'native_history.py'))
         for launcher in ([sys.executable, str(directory / 'native_history.py')],
-                         [sys.executable, '-c', engine]):
+                         [sys.executable, '-I', '-c', 'import sys; exec(sys.stdin.read())']):
             with self.subTest(launcher=launcher[:2]):
                 result = subprocess.run(launcher + ['verify-readback', '--run', str(run),
                                         '--download-dir', str(downloaded)], cwd=self.root,
+                                        input=engine if launcher[1] == '-I' else None,
                                         capture_output=True, text=True, timeout=30)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(json.loads(result.stdout)['status'], 'verified')

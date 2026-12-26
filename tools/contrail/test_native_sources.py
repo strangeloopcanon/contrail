@@ -590,6 +590,25 @@ class AntigravityProjectionTests(unittest.TestCase):
             self.assertEqual(connection.execute("SELECT raw_summary FROM conversation_summaries").fetchone(), (b"history",))
             self.assertFalse(connection.execute("SELECT 1 FROM sqlite_master WHERE name LIKE 'conversations_fts%'").fetchall())
 
+    def test_cli_summary_requires_the_complete_relationship_layout(self):
+        self.database(("conversation_summaries", "search_schema_version"))
+        with sqlite3.connect(self.path) as db:
+            for field in ("non_top_level", "pinned", "coordinator", "has_waiting_steps"):
+                db.execute("ALTER TABLE conversation_summaries ADD COLUMN " + field + " NUMERIC DEFAULT 1")
+        before = self.path.read_bytes()
+        with self.assertRaisesRegex(ValueError, "unrecognized Antigravity history schema"):
+            native_sources.sanitize_antigravity_snapshot(self.path)
+        self.assertEqual(before, self.path.read_bytes())
+        with sqlite3.connect(self.path) as db:
+            db.execute("ALTER TABLE conversation_summaries ADD COLUMN spawner_conversation_id TEXT DEFAULT 'parent'")
+        native_sources.sanitize_antigravity_snapshot(self.path)
+        with sqlite3.connect(self.path) as db:
+            self.assertEqual(db.execute("SELECT pinned, spawner_conversation_id FROM conversation_summaries").fetchone(),
+                             (1, "parent"))
+            db.execute("ALTER TABLE conversation_summaries ADD COLUMN auth_secret TEXT")
+        with self.assertRaisesRegex(ValueError, "unrecognized Antigravity history schema"):
+            native_sources.sanitize_antigravity_snapshot(self.path)
+
     def test_generated_credential_column_fails_before_mutation(self):
         self.database(("trajectory_meta", "steps"))
         with sqlite3.connect(self.path) as connection:
