@@ -4,6 +4,8 @@
 
 ## Try it
 
+For encrypted backups that release local payloads after readback, use [contrail drive](DRIVE.md). Each command family manages a separate store.
+
 Use a build that includes `contrail storage --help`. From a checkout, substitute `cargo run -p contrail-cli -- storage` for `contrail storage`. The CLI uses the [native history runtime](NATIVE-HISTORY.md) and Python's standard library.
 
 ```sh

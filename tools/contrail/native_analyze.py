@@ -439,7 +439,17 @@ class RolloutPaths:
             "databases_without_path_column": 0,
         }
 
-    def check(self, connection):
+    def _match(self, path):
+        if path in self.paths:
+            return "exact"
+        if path and (
+            (path.endswith(b".jsonl") and path + b".zst" in self.paths)
+            or (path.endswith(b".jsonl.zst") and path[:-4] in self.paths)
+        ):
+            return "alternate_encoding"
+        return "unmatched"
+
+    def check(self, connection, *, refresh=None):
         columns = {
             row[1] for row in connection.execute("PRAGMA main.table_info(threads)")
         }
@@ -453,15 +463,16 @@ class RolloutPaths:
             "THEN CAST(rollout_path AS BLOB) END FROM main.threads"
         ):
             counts["examined"] += 1
-            if path in self.paths:
-                counts["exact"] += 1
-            elif path and (
-                (path.endswith(b".jsonl") and path + b".zst" in self.paths)
-                or (path.endswith(b".jsonl.zst") and path[:-4] in self.paths)
-            ):
-                counts["alternate_encoding"] += 1
-            else:
-                counts["unmatched"] += 1
+            match = self._match(path)
+            if match == "unmatched" and path and refresh is not None:
+                # One bounded re-inventory per frozen database. Never open a
+                # path from a row or use it as a discovery root.
+                extra = RolloutPaths(refresh())
+                refresh = None
+                self.paths.update(extra.paths)
+                self.counts["automation_files"] += extra.counts["automation_files"]
+                match = self._match(path)
+            counts[match] += 1
         for key, count in counts.items():
             self.counts[key] += count
 

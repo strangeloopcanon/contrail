@@ -9,6 +9,8 @@ use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
+mod drive_cipher;
+
 const PROC_CORE_DAEMON: ManagedProcess = ManagedProcess {
     name: "core_daemon",
     binary: "core_daemon",
@@ -42,13 +44,20 @@ const PROCS_STOP_ORDER: [ManagedProcess; 3] = [PROC_ANALYSIS, PROC_DASHBOARD, PR
 pub fn run() -> Result<()> {
     let args: Vec<OsString> = env::args_os().collect();
     match args.get(1).and_then(|s| s.to_str()) {
-        Some("history") => return run_native(&args[2..], false),
-        Some("storage") => return run_native(&args[2..], true),
+        Some("history" | "storage" | "drive") => {
+            return run_native(&args[2..], &args[1].to_string_lossy());
+        }
+        Some("__drive_cipher") => return drive_cipher::run(&args[2..]),
+        Some("-V" | "--version") => {
+            println!("contrail-cli {}", env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
         _ => {}
     }
     if matches!(args.get(1).and_then(|s| s.to_str()), Some("--help" | "-h")) {
         println!("Native app backups: contrail history --help");
-        println!("Storage analysis and deduplicated archives: contrail storage --help\n");
+        println!("Storage analysis and deduplicated archives: contrail storage --help");
+        println!("Encrypted Google Drive backups and recovery: contrail drive --help\n");
     }
     if let Some(cmd) = parse_lifecycle_command(&args) {
         return run_lifecycle_command(cmd);
@@ -61,6 +70,7 @@ pub fn run() -> Result<()> {
 // a temporary checkout or a single argv string (Linux limits it to 128 KiB).
 const NATIVE_LOADER: &str = r#"
 import sys, types
+sys._contrail_exe = sys.argv.pop(1)
 modules = sys.stdin.buffer.read().split(b'\0')
 for i, part in enumerate(modules):
     name, source = part.split(b'\n', 1)
@@ -69,23 +79,31 @@ for i, part in enumerate(modules):
     exec(compile(source, name + '.py', 'exec'), module.__dict__)
 "#;
 
-fn run_native(args: &[OsString], storage: bool) -> Result<()> {
+fn run_native(args: &[OsString], command: &str) -> Result<()> {
     let mut modules = vec![
         ("native_sources", include_str!("../native_sources.py")),
         ("native_retention", include_str!("../native_retention.py")),
         ("native_restore", include_str!("../native_restore.py")),
         ("native_history", include_str!("../native_history.py")),
     ];
-    if storage {
+    if command != "history" {
         modules.extend([
             ("native_analyze", include_str!("../native_analyze.py")),
             ("native_pack", include_str!("../native_pack.py")),
             ("native_storage", include_str!("../native_storage.py")),
         ]);
     }
+    if command == "drive" {
+        modules.extend([
+            ("native_vault", include_str!("../native_vault.py")),
+            ("native_google", include_str!("../native_google.py")),
+            ("native_drive", include_str!("../native_drive.py")),
+        ]);
+    }
     let python = native_history_python()?;
     let mut child = Command::new(&python)
         .args(["-I", "-B", "-c", NATIVE_LOADER])
+        .arg(env::current_exe()?)
         .args(args)
         .stdin(Stdio::piped())
         .spawn()
@@ -493,8 +511,9 @@ mod tests {
 
     #[test]
     fn native_history_embedded_help() {
-        super::run_native(&[OsString::from("--help")], false).unwrap();
-        super::run_native(&[OsString::from("--help")], true).unwrap();
+        for command in ["history", "storage", "drive"] {
+            super::run_native(&[OsString::from("--help")], command).unwrap();
+        }
     }
 
     #[test]

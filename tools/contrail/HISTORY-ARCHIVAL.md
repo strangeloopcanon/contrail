@@ -1,5 +1,7 @@
 # Preserve coding history without keeping every backup on your laptop
 
+This guide covers portable, unencrypted `contrail history` archives. For encrypted and deduplicated backups to a private Google Drive folder, see [contrail drive](DRIVE.md).
+
 Contrail can preserve supported native histories from Codex, Cursor, Claude Code and Antigravity as immutable snapshots. Later runs store only new or changed files. Upload the snapshots to storage you control through an external authenticated connector workflow, then release generated local archive parts under your chosen verification policy. Small local catalogs and receipts support the next comparison and recovery planning.
 
 Catalog browsing, restore planning and selected extraction arrive in `contrail-cli` 0.1.7 and `contrails` 0.1.6. Older installed releases do not have these commands. The archive format is unchanged, and whole-chain `verify` and `extract` work as before.

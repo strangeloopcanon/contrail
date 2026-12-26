@@ -3,14 +3,14 @@
 Local-first flight recorder for AI coding sessions, plus a per-repo context layer. Contrail does two separate jobs:
 
 - **Redacted capture and repo context.** The daemon records sessions from Codex, Claude Code, Cursor, Gemini, and DeepSeek Harness into a single local timeline with secret/PII redaction. `memex` pulls recent sessions into a repo's `.context/` folder for agents. Capture stays local.
-- **Unredacted native history preservation.** `contrail history` archives the original Codex, Cursor and Claude Code history files as verified snapshots, so you keep them even if the apps prune them. These archives are not redacted. They stay on your machine unless you upload them to storage you choose. See [Native history archives](#native-history-archives).
+- **Native history preservation.** Keep original transcripts and history-only database snapshots from Codex, Cursor, Claude Code and Antigravity. These archives contain unredacted data. Choose [encrypted Google Drive backups](#encrypted-google-drive-backups), [deduplicated local storage](#storage-analysis-and-deduplicated-snapshots) or [portable archives](#native-history-archives).
 
 ## Install
 
 For normal use, install the latest published bundle from crates.io:
 
 ```bash
-cargo install contrails
+cargo install contrails --locked
 ```
 
 This single command installs all eight binaries: `contrail`, `memex`, `core_daemon`, `dashboard`, `analysis`, `importer`, `exporter`, `wrapup`.
@@ -116,6 +116,22 @@ events rather than private reasoning or packed streaming deltas.
 memex explain abc123    # which sessions produced this diff?
 ```
 
+## Encrypted Google Drive backups
+
+Use the CLI on macOS or Linux with Python 3.14+ and the [Google Cloud CLI](https://cloud.google.com/sdk/docs/install). No Contrail service needs to run.
+
+```sh
+contrail drive setup --owner you@example.com --sign-in
+contrail drive backup
+contrail drive status
+```
+
+**Save the recovery key off the computer and outside Drive.** Setup prints the key path and a stable folder URL. Keep both. With the key and Google access, `contrail drive restore --latest` can find a backup on a replacement computer. See the [recovery commands](tools/contrail/DRIVE.md#recover-on-another-computer).
+
+Contrail encrypts history and indexes before upload. It downloads and checks new objects before removing the local transfer files. It leaves the original histories intact. You can run `contrail drive backup --if-due-days 14` from an existing scheduler.
+
+Read the [Drive guide](tools/contrail/DRIVE.md) for permissions, offline recovery, failed transfers and the connected Drive adapter.
+
 ## Storage analysis and deduplicated snapshots
 
 Use `contrail storage analyze --deep` to measure supported histories by app, find exact file duplicates and measure repeated Codex thread fields. The report counts thread references without a matching transcript. A match inside a live database does not establish that it is safe to delete.
@@ -159,7 +175,7 @@ contrail history extract --run /path/to/snapshots/LATEST-RUN \
   --destination /path/to/new-recovery-folder
 ```
 
-**Cloud storage.** Contrail has no built-in cloud login. Each run can produce a `cloud-handoff.json` upload list for a private Google Drive folder. An external, authenticated connector workflow uploads the files and supplies evidence of the upload, which `contrail history record-cloud` validates. `contrail history release-local` then removes that run's generated local archive parts. By default, release requires remote checksums for every file. `--accept-size-only` is an explicit lower-assurance policy: it relies on the provider's upload integrity after size, parent folder and private permissions match, and records that choice. Manifests, receipts and catalog metadata stay local for the next incremental and for restore planning. Backup and upload also need temporary local scratch space and the current run's parts until release.
+**Portable archive handoff.** Each `contrail history` run can produce a `cloud-handoff.json` upload list for a private Google Drive folder. An external authenticated connector uploads those unencrypted files and supplies evidence for `contrail history record-cloud`. Then `contrail history release-local` removes that run's local archive parts. Release requires remote checksums for every file by default. The optional `--accept-size-only` flag reduces assurance by relying on the provider after checking size, parent and private permissions. Manifests, receipts and catalog metadata remain local for the next incremental and for restore planning. For encrypted backups, use [contrail drive](#encrypted-google-drive-backups) in a separate chain.
 
 Oversized manifests omit only the redundant inline catalog to fit the connector's 100 MiB file limit. Catalog entries are reconstructed from the preserved parent manifests and current file records. The source inventory, archive payloads, and recovery metadata remain intact. Compaction holds the backup output lock and refuses runs with cloud or release receipts or existing child backups. The handoff verifies the final manifest before upload.
 
@@ -284,7 +300,7 @@ the macOS LaunchAgent or `contrail up`.
 
 Session capture and memex context stay local and are redacted. Redaction covers common API keys, tokens, JWTs, and emails, but treat logs as sensitive anyway. `memex init` gitignores plaintext sessions; use `memex share` / `memex unlock` for encrypted team sharing via `.context/vault.age`.
 
-Native history archives are different. They preserve original transcripts and databases without redaction, so they can contain pasted secrets and personal data. Contrail does not encrypt them. They stay local unless you explicitly upload them; an upload sends those original contents to the storage you chose, so use a private destination you control.
+Native history archives preserve transcripts and supported database records without redaction. They can contain pasted secrets and personal data. The `history` and `storage` commands create unencrypted archives. Keep them on a private encrypted volume. The `drive` command encrypts history, indexes and commits before upload. Protect local scratch space and the separate recovery key.
 
 ## License
 

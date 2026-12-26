@@ -392,7 +392,38 @@ def _failure(error):
     return message[:180]
 
 
-def _build(home, stage, catalog, apps, identity, scratch, output, limit, codec):
+def _check_recipe(path, previous, current, keys, expected):
+    """Check every boundary against private source bytes while they are available.
+
+    A cloud parent may have only its authenticated index on this device. The
+    parent already passed readback. Recheck the hashes of reused blocks against
+    this capture and independently decode the new pack after transfer.
+    """
+    file_hash = hashlib.sha256()
+    with path.open("rb") as stream:
+        for key in keys:
+            size = previous[key].size if key in previous else current[key][0]
+            data = stream.read(size)
+            if len(data) != size or pack.sha(data) != key:
+                raise ValueError("source block recipe mismatch")
+            file_hash.update(data)
+        if stream.read(1) or file_hash.hexdigest() != expected:
+            raise ValueError("source file recipe mismatch")
+
+
+def _build(
+    home,
+    stage,
+    catalog,
+    apps,
+    identity,
+    scratch,
+    output,
+    limit,
+    codec,
+    *,
+    released=False,
+):
     inventory = history.discover(home, include_automation_sessions=True)
     sources = sorted(
         (s for s in inventory["sources"] if s["app"] in apps),
@@ -407,7 +438,28 @@ def _build(home, stage, catalog, apps, identity, scratch, output, limit, codec):
         raise ValueError("duplicate source paths")
     scratch, output = _budgets(stage, sources, scratch, output)
     rollouts = analyzer.RolloutPaths(sources)
-    missing = sorted(catalog.files.keys() - names)
+
+    def new_rollouts():
+        # A thread can start while earlier apps are being captured. Append
+        # newly discovered transcripts to the work queue. Every original
+        # source remains required, including files that have since moved.
+        offset = len(sources)
+        fresh = history.discover(home, include_automation_sessions=True)
+        for candidate in fresh["sources"]:
+            if (
+                candidate["app"] != "codex"
+                or analyzer._category(candidate) != "transcripts"
+            ):
+                continue
+            name = pack.member(candidate["relative"])
+            if name in names:
+                continue
+            if len(sources) >= pack.MAX_FILES:
+                raise ValueError("too many history files")
+            names.add(name)
+            sources.append(candidate)
+        return sources[offset:]
+
     changes = {}
     total = 0
     new = 0
@@ -417,7 +469,11 @@ def _build(home, stage, catalog, apps, identity, scratch, output, limit, codec):
         pack.Reader(catalog)
     ) as prior:
         os.fchmod(stream.fileno(), 0o600)
-        writer = pack.Writer(stream, catalog.blocks, output, codec, reader=prior)
+        # A released parent has no local payload. Never read an unavailable
+        # dictionary or substitute unverified bytes from a live profile.
+        writer = pack.Writer(
+            stream, catalog.blocks, output, codec, reader=None if released else prior
+        )
         with tempfile.TemporaryDirectory(dir=stage) as private:
             path = Path(private) / "snapshot"
             for i, source in enumerate(sources, 1):
@@ -440,7 +496,7 @@ def _build(home, stage, catalog, apps, identity, scratch, output, limit, codec):
                         )
                     ) as db:
                         db.execute("PRAGMA trusted_schema=OFF")
-                        rollouts.check(db)
+                        rollouts.check(db, refresh=new_rollouts)
                 size = path.stat().st_size
                 total += size
                 if total > limit:
@@ -460,6 +516,10 @@ def _build(home, stage, catalog, apps, identity, scratch, output, limit, codec):
                         sqlite=source["sqlite"],
                         prior_blocks=old["blocks"] if old and old["sqlite"] else (),
                     )
+                    if released:
+                        _check_recipe(path, catalog.blocks, writer.blocks, blocks, key)
+                        if source["sqlite"]:
+                            _check_sqlite(path)
                     new += old is None
                     changes[name] = dict(
                         app=source["app"],
@@ -488,6 +548,7 @@ def _build(home, stage, catalog, apps, identity, scratch, output, limit, codec):
         stream.flush()
         os.fsync(stream.fileno())
         stored = stream.tell()
+    missing = sorted(catalog.files.keys() - names)
     index = dict(
         format=pack.FORMAT,
         parent=catalog.latest,

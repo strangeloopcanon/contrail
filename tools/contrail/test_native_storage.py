@@ -110,6 +110,47 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(self.archive()["codex_rollout_paths"], refs)
         self.assert_clean(2)
 
+    def test_thread_started_after_discovery_is_captured_without_trusting_sql_paths(
+        self,
+    ):
+        db = self.write(".codex/state_5.sqlite", b"")
+        automation = (
+            ".codex/automations/timer/sessions/"
+            "rollout-2026-01-01T12-00-00-12345678-1234-5678-abcd-0123456789ab.jsonl"
+        )
+        secret = self.write(".codex/auth.json", b"do not include")
+        with closing(sqlite3.connect(db)) as cx:
+            cx.execute("CREATE TABLE threads(id TEXT PRIMARY KEY, rollout_path TEXT)")
+            cx.executemany(
+                "INSERT INTO threads VALUES (?, ?)",
+                [
+                    ("a", str(self.home / self.name)),
+                    ("b", str(self.home / automation)),
+                    ("c", str(secret)),
+                ],
+            )
+            cx.commit()
+        stage = storage._snapshot
+
+        def during_capture(source, *args):
+            if source["sqlite"]:
+                self.write(self.name + ".zst", self.blob)
+                self.write(automation, b"automation")
+            return stage(source, *args)
+
+        with patch.object(storage, "_snapshot", side_effect=during_capture):
+            receipt = self.archive()
+        refs = receipt["codex_rollout_paths"]
+        self.assertEqual(refs["automation_files"], 1)
+        self.assertEqual(
+            (refs["exact"], refs["alternate_encoding"], refs["unmatched"]), (1, 1, 1)
+        )
+        recovered = self.restore("fresh")
+        self.assertEqual(recovered.pop(self.name + ".zst"), self.blob)
+        self.assertEqual(recovered.pop(automation), b"automation")
+        self.assertEqual(list(recovered), [".codex/state_5.sqlite"])
+        self.assert_clean(1)
+
     def test_byte_exact_duplicates_and_empty_files_under_private_permissions(self):
         empty = ".codex/archived_sessions/empty.jsonl"
         secret = self.write(".codex/auth.json", b"excluded")

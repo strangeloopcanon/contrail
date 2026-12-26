@@ -1,5 +1,11 @@
 # Native history verification
 
+## Encrypted Google Drive
+
+Run `make check` and `make test`. The native CLI fixture uses the packaged encryption path and a disposable Drive substitute. It checks interrupted uploads, damaged downloads, fresh verification, three generations and recovery after removing the disposable source and state directories. A local Google API fixture exercises the gcloud path, newest-generation lookup and recovery without local state. The Python tests exercise transfer evidence, permissions, key handling, bounded reads and interrupted writes. No live accounts are required for these tests.
+
+For an authorized live test, check the active account and the exact private parent. Upload through the chosen adapter. Check the final receipt and confirm that no payload remains locally. Recover from the saved Drive commit ID with the key and an empty state directory. Check all file hashes and SQLite integrity. Test a subsequent generation and recover a member independently. Distinguish cloud readback, offline recovery and native application import. See the [Drive guide](DRIVE.md).
+
 ## Local storage commands
 
 Run `make check` and `make test`. The Rust integration test executes the compiled CLI from a disposable directory outside the checkout. It exercises both storage recovery and the portable history path. The Python fixtures cover WAL staging, metadata-only inspection, byte-for-byte recovery, insertion shifts, interrupted writes, corrupted packs, reappearing files, private destinations and payload budgets.
